@@ -1,0 +1,169 @@
+name: Deploy production
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smarttrip-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy tested commit
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    env:
+      DEPLOY_COMMIT: ${{ github.event.workflow_run.head_sha }}
+      RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+    steps:
+      - name: Check out the exact commit that passed CI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Validate deployment configuration
+        shell: bash
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          for name in RENDER_SERVICE_ID RENDER_API_KEY NEON_DATABASE_URL VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Required production deployment configuration is missing: ${name}"
+              exit 1
+            fi
+          done
+          case "$NEON_DATABASE_URL" in
+            postgresql+psycopg://*) ;;
+            *) echo "NEON_DATABASE_URL must use the postgresql+psycopg:// SQLAlchemy scheme."; exit 1 ;;
+          esac
+
+      - name: Set up Python for the database migration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Set up Node.js for the Vercel build
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@63.1.2
+
+      - name: Pull Vercel production settings
+        working-directory: frontend
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel pull --yes --environment=production
+
+      - name: Build Vercel production artifacts
+        working-directory: frontend
+        run: vercel build --prod
+
+      - name: Install backend requirements for the migration
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run the production Alembic migration once
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          case "$DATABASE_URL" in
+            postgresql+psycopg://*) ;;
+            *) echo "DATABASE_URL must use the postgresql+psycopg:// SQLAlchemy scheme."; exit 1 ;;
+          esac
+          alembic upgrade head
+
+      - name: Trigger Render deployment for the tested commit
+        id: render
+        shell: bash
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          response="$(curl --fail --silent --show-error \
+            --request POST \
+            --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+            --header "Authorization: Bearer ${RENDER_API_KEY}" \
+            --header "Content-Type: application/json" \
+            --data "{\"commitId\":\"${DEPLOY_COMMIT}\"}")"
+          deploy_id="$(python -c 'import json,sys; data=json.load(sys.stdin); print(data.get("id") or data.get("deploy", {}).get("id", ""))' <<< "$response")"
+          if [[ -z "$deploy_id" ]]; then
+            echo "Render did not return a deployment ID."
+            exit 1
+          fi
+          echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the matching Render deployment
+        shell: bash
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_DEPLOY_ID: ${{ steps.render.outputs.deploy_id }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 100); do
+            response="$(curl --fail --silent --show-error \
+              --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys/${RENDER_DEPLOY_ID}" \
+              --header "Authorization: Bearer ${RENDER_API_KEY}")"
+            status="$(python -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<< "$response")"
+            commit="$(python -c 'import json,sys; data=json.load(sys.stdin); print((data.get("commit") or {}).get("id", ""))' <<< "$response")"
+            if [[ "$status" == "live" ]]; then
+              if [[ "$commit" != "$DEPLOY_COMMIT" ]]; then
+                echo "Render reported a live deployment for an unexpected commit."
+                exit 1
+              fi
+              echo "Render deployment is live for the CI-tested commit."
+              exit 0
+            fi
+            case "$status" in
+              build_failed|update_failed|pre_deploy_failed|canceled|deactivated)
+                echo "Render deployment ended with status: ${status}"
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "Timed out waiting for Render deployment to become live."
+          exit 1
+
+      - name: Deploy the prebuilt frontend to Vercel
+        working-directory: frontend
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel deploy --prebuilt --prod --yes

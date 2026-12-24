@@ -49,7 +49,11 @@ API docs: `http://localhost:8000/docs`.
 
 ### Docker Compose
 
-Copy the root `.env.example` to `.env` and replace the PostgreSQL password and JWT secret with strong random values. Then run `docker compose up --build`. The frontend is served at `http://localhost:8080`, and the API at `http://localhost:8000`. The API container runs Alembic migrations before starting.
+Copy the root `.env.example` to `.env` and replace the PostgreSQL password and JWT secret with strong random values. Then run `docker compose up --build`. The frontend is served at `http://localhost:8080`, and the API at `http://localhost:8000`. Docker Compose runs local Alembic migrations before starting the API. The Render image starts the API with Render's dynamic `PORT`; production migrations run once in the gated GitHub Actions deployment workflow.
+
+## Production deployment
+
+Production CI-gated deployment setup, required provider configuration, secrets, and rollout troubleshooting are documented in [`docs/production-deployment.md`](docs/production-deployment.md). Production deployment remains disabled until its GitHub Actions flag is explicitly enabled after setup and approval.
 
 ## Checks
 
