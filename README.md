@@ -2,7 +2,11 @@
 
 Travel smarter. Explore further.
 
+[![CI](https://github.com/arjun250/SmartTrip-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arjun250/SmartTrip-AI/actions/workflows/ci.yml)
+
 SmartTrip AI is a travel planning app for discovering destinations, creating editable itineraries, tracking entered expenses, and checking a short weather forecast. It uses React + TypeScript, FastAPI, SQLAlchemy, and PostgreSQL.
+
+**Live application:** [smart-trip-ai-one.vercel.app](https://smart-trip-ai-one.vercel.app/)
 
 ## Project layout
 
@@ -51,21 +55,36 @@ API docs: `http://localhost:8000/docs`.
 
 Copy the root `.env.example` to `.env` and replace the PostgreSQL password and JWT secret with strong random values. Then run `docker compose up --build`. The frontend is served at `http://localhost:8080`, and the API at `http://localhost:8000`. Docker Compose runs local Alembic migrations before starting the API. The Render image starts the API with Render's dynamic `PORT`; production migrations run once in the gated GitHub Actions deployment workflow.
 
-## Production deployment
+## Deployment
 
-Production CI-gated deployment setup, required provider configuration, secrets, and rollout troubleshooting are documented in [`docs/production-deployment.md`](docs/production-deployment.md). Production deployment remains disabled until its GitHub Actions flag is explicitly enabled after setup and approval.
+| Component | Platform |
+| --- | --- |
+| Frontend | Vercel |
+| Backend API | Render |
+| Database | Neon PostgreSQL |
+| CI/CD | GitHub Actions |
+
+### CI and production CD
+
+The [CI workflow](.github/workflows/ci.yml) runs on pull requests targeting `main` and pushes to `main`. Its backend job installs the Python requirements and runs `pytest`; its frontend job installs dependencies with `npm ci` and verifies the production build with `npm run build`. A failed test or build fails CI.
+
+The [production deployment workflow](.github/workflows/deploy-production.yml) runs after successful CI for a push to `main`. Production CD is gated by the GitHub repository variable `PRODUCTION_DEPLOY_ENABLED`, which must equal `true`. The workflow checks out the CI-tested commit SHA, runs one Alembic migration against Neon PostgreSQL, then deploys that commit to Render. It waits for Render to report the deployment as live and verifies the deployed commit SHA before uploading the prebuilt frontend to Vercel. The backend health endpoint is [`/api/health`](https://smarttrip-backend-0ejz.onrender.com/api/health).
+
+```mermaid
+flowchart LR
+    Developer --> GitHub
+    GitHub --> CI[GitHub Actions CI]
+    CI --> CD[Production CD<br/>gate: PRODUCTION_DEPLOY_ENABLED=true]
+    CD --> Migration[Neon PostgreSQL<br/>Alembic migration]
+    Migration --> Render[Render backend<br/>live and SHA verified]
+    Render --> Vercel[Vercel frontend]
+```
+
+Production provider configuration and troubleshooting details are in [`docs/production-deployment.md`](docs/production-deployment.md). The repository does not contain deployment credentials or database connection values.
 
 ## Checks
 
-- Backend tests: from `backend`, run `pytest`.
+- Backend tests: from `backend`, run `python -m pytest -q`.
 - Frontend production build: from `frontend`, run `npm run build`.
-
-## Phase 1 CI (GitHub Actions)
-
-The `CI` workflow in `.github/workflows/ci.yml` runs on pull requests targeting `main` and pushes to `main`. Its independent Ubuntu jobs install Python 3.12 backend requirements and run `python -m pytest -q`, or install Node.js 22 frontend dependencies with `npm ci` and run `npm run build`. A failing test or build fails its job and the workflow. No CI secrets or repository variables are required.
-
-The full backend suite has been observed to stall on this Windows development environment before its first test starts. A faulthandler trace located the wait in AnyIO/Starlette `TestClient` startup while Python's Windows asyncio loop creates its local socket pair, rather than inside a test or application endpoint. CI uses Ubuntu; verify the workflow result there. The backend service tests run locally with `python -m pytest -q tests/test_services.py`.
-
-This section documents CI only. Deployments and production credentials are not configured by this workflow.
 
 External API calls are made by the backend. Open-Meteo and Nominatim can be unavailable or rate limited, in which case the app reports unavailable weather or map data. The in-process API rate limit is intended for modest portfolio use; deploy behind a shared rate limiter for multi-worker production.
