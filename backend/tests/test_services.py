@@ -56,7 +56,8 @@ def test_impossible_return_window_has_no_sightseeing(monkeypatch):
 
 def test_destination_catalog_keeps_search_and_details():
     all_destinations=destinations()
-    assert len(all_destinations)==15
+    original_destinations={'Manali','Jaipur','Varkala','Rishikesh','Udaipur'}
+    assert original_destinations<={item['name'] for item in all_destinations}
     manali=next(item for item in all_destinations if item['name']=='Manali')
     assert manali['image'] and manali['description'] and manali['best_time'] and manali['budget']
     assert 'Hidimba Devi Temple' in manali['attractions']

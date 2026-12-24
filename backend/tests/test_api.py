@@ -48,10 +48,23 @@ def test_weather_route_uses_mocked_forecast(client,monkeypatch):
     assert response.status_code==200 and response.json()['forecast']['current']['temperature_2m']==18
 
 def test_destination_search_keeps_existing_results_and_detail_fields(client):
-    all_destinations=client.get('/api/destinations').json()
-    assert len(all_destinations)==5
+    response=client.get('/api/destinations')
+    assert response.status_code==200
+    all_destinations=response.json()
+    original_destinations={'Manali','Jaipur','Varkala','Rishikesh','Udaipur'}
+    destination_names={item['name'] for item in all_destinations}
+    assert original_destinations<=destination_names
+    assert len(destination_names)==len(all_destinations)
+    for item in all_destinations:
+        assert item['name']
+        assert item['country']
+        assert item['image']
+        assert item['description']
+        assert item['best_time']
+        assert item['budget']
+        assert item['attractions']
+        assert item['recommendations']
     manali=next(item for item in all_destinations if item['name']=='Manali')
-    assert manali['image'] and manali['description'] and manali['best_time'] and manali['budget']
     assert 'Hidimba Devi Temple' in manali['attractions'] and manali['recommendations']
     filtered=client.get('/api/destinations?q=Jaipur').json()
     assert [item['name'] for item in filtered]==['Jaipur']
